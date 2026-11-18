@@ -1,3 +1,4 @@
+import sys
 import warnings
 from collections.abc import Callable, Iterable, Mapping
 from typing import cast
@@ -8,8 +9,10 @@ import webob
 import xarray as xr
 import xarray.coding.common
 import xarray.conventions
+from pydap.handlers import lib
 from pydap.handlers.lib import BaseHandler
 from pydap.model import BaseType, DatasetType
+from pydap.responses.error import ErrorResponse
 from webob.dec import wsgify
 from webob.exc import HTTPNotFound
 
@@ -144,6 +147,45 @@ class XarrayHandler(BaseHandler):
             # TODO deal with the type error when I deal with groups and
             # understand what's intended.
             self.dataset[dim].dims = ["/" + str(dim)]  # pyright: ignore[reportAttributeAccessIssue]
+
+    def __call__(self, environ, start_response):
+        req = webob.Request(environ)
+        path, response = req.path.rsplit(".", 1)
+        if response == "das":
+            req.query_string = ""
+        projection, selection = lib.parse_ce(req.query_string)
+        buffer_size = environ.get("pydap.buffer_size", lib.BUFFER_SIZE)
+
+        try:
+            # build the dataset and pass it to the proper response, returning a
+            # WSGI app
+            dataset = self.parse(projection, selection, buffer_size)
+            app = self.responses[response](dataset)
+            app.close = self.close
+
+            # now build a Response and set additional headers
+            res = req.get_response(app)
+            for key, value in self.additional_headers:
+                res.headers.add(key, value)
+
+            # CORS for Javascript requests
+            if response in lib.CORS_RESPONSES:
+                res.headers.add("Access-Control-Allow-Origin", "*")
+                res.headers.add(
+                    "Access-Control-Allow-Headers",
+                    "Origin, X-Requested-With, Content-Type",
+                )
+
+            if self._gzip:
+                res.encode_content()
+            return res(environ, start_response)
+        except Exception:
+            # should the exception be catched?
+            if environ.get("x-wsgiorg.throw_errors"):
+                raise
+            else:
+                res = ErrorResponse(info=sys.exc_info())
+                return res(environ, start_response)
 
 
 class DaskArrayProxy:
