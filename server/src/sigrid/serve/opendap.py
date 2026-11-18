@@ -156,36 +156,28 @@ class XarrayHandler(BaseHandler):
         projection, selection = lib.parse_ce(req.query_string)
         buffer_size = environ.get("pydap.buffer_size", lib.BUFFER_SIZE)
 
-        try:
-            # build the dataset and pass it to the proper response, returning a
-            # WSGI app
-            dataset = self.parse(projection, selection, buffer_size)
-            app = self.responses[response](dataset)
-            app.close = self.close
+        # build the dataset and pass it to the proper response, returning a
+        # WSGI app
+        dataset = self.parse(projection, selection, buffer_size)
+        app = self.responses[response](dataset)
+        app.close = self.close
 
-            # now build a Response and set additional headers
-            res = req.get_response(app)
-            for key, value in self.additional_headers:
-                res.headers.add(key, value)
+        # now build a Response and set additional headers
+        res = req.get_response(app)
+        for key, value in self.additional_headers:
+            res.headers.add(key, value)
 
-            # CORS for Javascript requests
-            if response in lib.CORS_RESPONSES:
-                res.headers.add("Access-Control-Allow-Origin", "*")
-                res.headers.add(
-                    "Access-Control-Allow-Headers",
-                    "Origin, X-Requested-With, Content-Type",
-                )
+        # CORS for Javascript requests
+        if response in lib.CORS_RESPONSES:
+            res.headers.add("Access-Control-Allow-Origin", "*")
+            res.headers.add(
+                "Access-Control-Allow-Headers",
+                "Origin, X-Requested-With, Content-Type",
+            )
 
-            if self._gzip:
-                res.encode_content()
-            return res(environ, start_response)
-        except Exception:
-            # should the exception be catched?
-            if environ.get("x-wsgiorg.throw_errors"):
-                raise
-            else:
-                res = ErrorResponse(info=sys.exc_info())
-                return res(environ, start_response)
+        if self._gzip:
+            res.encode_content()
+        return res(environ, start_response)
 
 
 class DaskArrayProxy:
