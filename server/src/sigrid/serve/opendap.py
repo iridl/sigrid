@@ -167,14 +167,6 @@ class XarrayHandler(BaseHandler):
         for key, value in self.additional_headers:
             res.headers.add(key, value)
 
-        # CORS for Javascript requests
-        if response in lib.CORS_RESPONSES:
-            res.headers.add("Access-Control-Allow-Origin", "*")
-            res.headers.add(
-                "Access-Control-Allow-Headers",
-                "Origin, X-Requested-With, Content-Type",
-            )
-
         if self._gzip:
             res.encode_content()
         return res(environ, start_response)
