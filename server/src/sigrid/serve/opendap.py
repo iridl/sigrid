@@ -1,4 +1,3 @@
-import sys
 import warnings
 from collections.abc import Callable, Iterable, Mapping
 from typing import cast
@@ -12,7 +11,6 @@ import xarray.conventions
 from pydap.handlers import lib
 from pydap.handlers.lib import BaseHandler
 from pydap.model import BaseType, DatasetType
-from pydap.responses.error import ErrorResponse
 from webob.dec import wsgify
 from webob.exc import HTTPNotFound
 
@@ -21,7 +19,7 @@ from sigrid.harmonize.catalog import Catalog
 
 type WSGIApp = Callable[[dict, Callable], Iterable[bytes]]
 
-class VariableHandler:
+class CatalogVariableHandler:
     """Uses a Catalog to find the variable corresponding to
     the request URL, and generates an OPeNDAP response for it.
     """
@@ -41,30 +39,6 @@ class VariableHandler:
         if ds is None:
             return HTTPNotFound()
 
-        # Scalar coordinates break pydap. TODO fix pydap.
-        ds = ds.drop_vars(
-            [name for name, coord in ds.coords.items() if coord.dims == ()]
-        )
-
-        # Attributes that contain quotes cause pydap to produce an invalid response.
-        # TODO fix pydap, or at least figure out how to escape quotes before
-        # passing them to pydap.
-        ds.attrs = {
-            k: v
-            for k, v in ds.attrs.items()
-            if not isinstance(v, str) or '"' not in v
-        }
-
-        # Populate data variables' "coordinates" attribute, otherwise variables
-        # that xarray considers to be auxiliary vars turn into data vars
-        # in the OPeNDAP response.
-        for da in ds.data_vars.values():
-            aux_coords = set(da.attrs.get('coordinates', '').split())
-            if Coords.S in da.dims:
-                aux_coords |= {Coords.target, Coords.target_bnds}
-            if aux_coords:
-                da.attrs['coordinates'] = ' '.join(aux_coords)
-
         return XarrayHandler(var_name, ds)
 
 
@@ -74,6 +48,31 @@ class XarrayHandler(BaseHandler):
     """
     def __init__(self, name: str, xr_ds: xr.Dataset):
         BaseHandler.__init__(self)
+        # Scalar coordinates break pydap. TODO fix pydap.
+
+        xr_ds = xr_ds.drop_vars(
+            [name for name, coord in xr_ds.coords.items() if coord.dims == ()]
+        )
+
+        # Attributes that contain quotes cause pydap to produce an invalid response.
+        # TODO fix pydap, or at least figure out how to escape quotes before
+        # passing them to pydap.
+        xr_ds.attrs = {
+            k: v
+            for k, v in xr_ds.attrs.items()
+            if not isinstance(v, str) or '"' not in v
+        }
+
+        # Populate data variables' "coordinates" attribute, otherwise variables
+        # that xarray considers to be auxiliary vars turn into data vars
+        # in the OPeNDAP response.
+        for da in xr_ds.data_vars.values():
+            aux_coords = set(da.attrs.get('coordinates', '').split())
+            if Coords.S in da.dims:
+                aux_coords |= {Coords.target, Coords.target_bnds}
+            if aux_coords:
+                da.attrs['coordinates'] = ' '.join(aux_coords)
+
         # Try to read one element from the dataset. If we're going to fail,
         # it's better to fail here, before the response headers have been sent,
         # than to fail after sending a 200 response. Success here doesn't
@@ -150,8 +149,8 @@ class XarrayHandler(BaseHandler):
 
     def __call__(self, environ, start_response):
         req = webob.Request(environ)
-        path, response = req.path.rsplit(".", 1)
-        if response == "das":
+        _, response_type = req.path.rsplit(".", 1)
+        if response_type == "das":
             req.query_string = ""
         projection, selection = lib.parse_ce(req.query_string)
         buffer_size = environ.get("pydap.buffer_size", lib.BUFFER_SIZE)
@@ -159,7 +158,7 @@ class XarrayHandler(BaseHandler):
         # build the dataset and pass it to the proper response, returning a
         # WSGI app
         dataset = self.parse(projection, selection, buffer_size)
-        app = self.responses[response](dataset)
+        app = self.responses[response_type](dataset)
         app.close = self.close
 
         # now build a Response and set additional headers
