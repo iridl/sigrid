@@ -11,6 +11,7 @@ import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass
+from numbers import Real
 from pathlib import Path
 from types import TracebackType
 from typing import Any, NamedTuple, TypeVar, cast
@@ -683,6 +684,16 @@ def initialize(
         str(varname): {'chunks': tuple(da.sizes[dim] for dim in da.dims)}
         for varname, da in example_ds.data_vars.items()
     }
+    for name, var_encoding in encoding.items():
+        var = t_slice[name]
+        missing = var.attrs.get('missing_value')
+        if (
+            isinstance(missing, Real)
+            and '_FillValue' not in var.attrs
+            and '_FillValue' not in var.encoding
+        ):
+            var_encoding['_FillValue'] = missing
+
     # Set chunking for coordinate vars. Force large chunks along the IRIDL_time
     # dimension, otherwise the length of the intial array (1) is used as the
     # chunk size, which makes reading the whole coord very expensive.
