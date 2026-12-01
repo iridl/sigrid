@@ -12,6 +12,9 @@
 				"program": "${file}",
 				"args": [
 				],
+				"env": {
+					"HOME": "${env:HOME}"
+				},
 				"envFile": "${workspaceFolder}/../.env"
 			},
 			{
@@ -23,6 +26,9 @@
 				"args": [
 				],
 				"cwd": "${workspaceFolder}",
+				"env": {
+					"HOME": "${env:HOME}"
+				},
 				"envFile": "${workspaceFolder}/../.env"
 			},
 			{
@@ -37,6 +43,9 @@
 				],
 				"console": "integratedTerminal",
 				"cwd": "${workspaceFolder}",
+				"env": {
+					"HOME": "${env:HOME}"
+				},
 				"envFile": "${workspaceFolder}/../.env"
 			},
 			{
@@ -49,6 +58,9 @@
 				],
 				"console": "integratedTerminal",
 				"cwd": "${workspaceFolder}",
+				"env": {
+					"HOME": "${env:HOME}"
+				},
 				"envFile": "${workspaceFolder}/../.env"
 			}
     ],
