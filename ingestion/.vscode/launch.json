@@ -10,7 +10,11 @@
             "request": "launch",
             "module": "sigrid.preprocess",
             "console": "integratedTerminal",
-            "args": "${command:pickArgs}"
+            "args": "${command:pickArgs}",
+            "env": {
+                    "HOME": "${env:HOME}"
+            },
+            "envFile": "${workspaceFolder}/../.env"
         }
     ]
 }
