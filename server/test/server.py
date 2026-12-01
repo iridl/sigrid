@@ -12,5 +12,5 @@ if __name__ == "__main__":
         int(os.environ['PYDAP_PORT']),
         sigrid.serve.app.app,
         #use_reloader=True,
-        passthrough_errors=True,
+        #passthrough_errors=True,
     )
