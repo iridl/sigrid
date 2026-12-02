@@ -10,7 +10,7 @@ import xarray.coding.common
 import xarray.conventions
 from pydap.handlers import lib
 from pydap.handlers.lib import BaseHandler
-from pydap.model import BaseType, DatasetType
+from pydap.model import BaseType, DatasetType, GridType
 from webob.dec import wsgify
 from webob.exc import HTTPNotFound
 
@@ -48,8 +48,8 @@ class XarrayHandler(BaseHandler):
     """
     def __init__(self, name: str, xr_ds: xr.Dataset):
         BaseHandler.__init__(self)
-        # Scalar coordinates break pydap. TODO fix pydap.
 
+        # Scalar coordinates break pydap. TODO fix pydap.
         xr_ds = xr_ds.drop_vars(
             [name for name, coord in xr_ds.coords.items() if coord.dims == ()]
         )
@@ -63,9 +63,9 @@ class XarrayHandler(BaseHandler):
             if not isinstance(v, str) or '"' not in v
         }
 
-        # Populate data variables' "coordinates" attribute, otherwise variables
-        # that xarray considers to be auxiliary vars turn into data vars
-        # in the OPeNDAP response.
+        # Populate data variables' "coordinates" attribute, to indicate that
+        # e.g. target and target_bounds are auxiliary coordinates rather than
+        # sibling data variables.
         for da in xr_ds.data_vars.values():
             aux_coords = set(da.attrs.get('coordinates', '').split())
             if Coords.S in da.dims:
@@ -119,24 +119,7 @@ class XarrayHandler(BaseHandler):
 
         # Build dataset. BaseHandler.__call__ expects to find this on self.
 
-        self.dataset = DatasetType(
-            name, attributes=attrs
-        )
-
-        # add grids
-        grids = [var for var in vars if var not in dims]
-        for grid in grids:
-            # make dimension a fully qualifying name
-            dimensions = ["/" + str(dim) for dim in vars[grid].dims]
-            data = vars[grid].data
-            if isinstance(data, dask.array.Array):
-                data = DaskArrayProxy(data)
-            self.dataset[grid] = BaseType(
-                str(grid),
-                data,
-                dims=dimensions,
-                **vars[grid].attrs,
-            )
+        self.dataset = DatasetType(name, attributes=attrs)
 
         vdims = [dim for dim in dims if dim in vars]
         for dim in vdims:
@@ -146,6 +129,28 @@ class XarrayHandler(BaseHandler):
             # TODO deal with the type error when I deal with groups and
             # understand what's intended.
             self.dataset[dim].dims = ["/" + str(dim)]  # pyright: ignore[reportAttributeAccessIssue]
+
+        # add grids
+        grid_names = [var for var in vars if var not in dims]
+        for grid_name in grid_names:
+            var = vars[grid_name]
+            # make dimension a fully qualifying name
+            dimensions = ["/" + str(dim) for dim in var.dims]
+            data = var.data
+            if isinstance(data, dask.array.Array):
+                data = DaskArrayProxy(data)
+            array = BaseType(
+                str(grid_name),
+                data,
+                dims=dimensions,
+                **var.attrs,
+            )
+            grid = GridType(str(grid_name), attributes=var.attrs)
+            grid[str(grid_name)] = array
+            for dim in var.dims:
+                if dim in self.dataset:
+                    grid[dim] = self.dataset[dim]
+            self.dataset[grid_name] = grid
 
     def __call__(self, environ, start_response):
         req = webob.Request(environ)
