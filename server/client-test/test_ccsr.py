@@ -95,7 +95,11 @@ def test_one(proxy, server, test_path):
 
     # FIM forecasts: Ingrid's S is daily from 2017-08-02, with NaNs on the
     # days that have no forecast; sigrid has only the (mostly weekly) starts.
+    # So sigrid should have about 1/7 as many starts as Ingrid (459 vs 3195
+    # up to the cutoff; a couple of runs are off the weekly cycle).
     if 'SubC/NOAA-ESRL/FIM1.1/forecast/' in test_path:
+        weekly = ds2.sizes['S'] / 7
+        assert abs(ds1.sizes['S'] - weekly) <= 0.1 * weekly
         ds2 = ds2.sel(S=ds1['S'])
 
     # Ingrid CFSv2 zg has only 200 hPa, while I added a couple other levels to
