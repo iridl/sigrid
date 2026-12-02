@@ -1,6 +1,8 @@
+import ast
+import warnings
 from collections.abc import Callable, Iterable, Mapping
 from typing import cast
-import warnings
+from urllib.parse import unquote
 
 import dask.array
 import numpy as np
@@ -12,8 +14,9 @@ from pydap.handlers import lib
 from pydap.handlers.lib import BaseHandler
 from pydap.model import BaseType, DatasetType, GridType
 from webob.dec import wsgify
-from webob.exc import HTTPNotFound
+from webob.exc import HTTPClientError, HTTPNotFound
 
+from sigrid import harmonize
 from sigrid.harmonize import Coords
 from sigrid.harmonize.catalog import Catalog
 
@@ -30,16 +33,38 @@ class CatalogVariableHandler:
     @wsgify
     def __call__(self, request: webob.Request) -> WSGIApp:
         url_path = request.path_info
-        parent_path, last_component = url_path.rsplit('/', maxsplit=1)
-        if not last_component.endswith(('.das', '.dds', '.dods')):
+
+        segments = [
+            unquote(segment, errors='strict')
+            for segment in url_path.rsplit('/')
+        ]
+
+        if any('/' in segment for segment in segments):
+            raise HTTPClientError('Path segments may not contain encoded slash')
+
+        parent_path = '/'.join(segments[:-1])
+
+        last_segment = segments[-1]
+        if not last_segment.endswith(('.das', '.dds', '.dods')):
             return HTTPNotFound()
-        var_name, _ = last_component.rsplit('.', maxsplit=1)
-        ds = self.catalog.open_variable(f'{parent_path}/{var_name}')
+
+        var_expr, _ = last_segment.rsplit('.', 1)
+
+        if ':' in var_expr:
+            var, expr = var_expr.split(':', 1)
+        else:
+            var = var_expr
+            expr = None
+
+        ds = self.catalog.open_variable(f'{parent_path}/{var}')
 
         if ds is None:
             return HTTPNotFound()
 
-        return XarrayHandler(var_name, ds)
+        if expr is not None:
+            ds = eval_str(ds, expr)
+
+        return XarrayHandler(var, ds)
 
 
 class XarrayHandler(BaseHandler):
@@ -219,3 +244,64 @@ def encode_cf(ds: xr.Dataset) -> tuple[Mapping[str, xr.Variable], Mapping[str, s
         )
 
     return vars, attrs
+
+
+def eval_str(ds: xr.Dataset, expr: str) -> xr.Dataset:
+    root = ast.parse(expr, mode='eval')
+    result_da = eval_node(ds, root.body)
+    result_ds = result_da.to_dataset()
+    # TODO change how we represent bounds so they carry through automatically
+    if 'target' in result_ds.coords and 'target_bnds' not in result_ds.coords:
+        result_ds = harmonize.add_target(result_ds, 'M') # TODO don't hard-code step
+    return result_ds
+
+
+def eval_node(ds: xr.Dataset, node: ast.expr) -> xr.DataArray:
+    if isinstance(node, ast.Name):
+        return ds[node.id]
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name):
+            return functions[node.func.id](*(eval_node(ds, x) for x in node.args))
+        raise SyntaxError(f"Illegal function {node.func}")
+    raise SyntaxError(f'Unknown node type {node}')
+
+
+def mean(da: xr.DataArray, coord: xr.DataArray) -> xr.DataArray:
+    # TODO handle NaNs
+    assert isinstance(coord.name, str)
+    return da.mean(coord.name)
+
+
+def season_mean(da: xr.DataArray, length: int) -> xr.DataArray:
+    if Coords.S in da.coords:
+        result = season_mean_forecast(da, length)
+    elif Coords.T in da.coords:
+        result = season_mean_obs(da, length)
+    else:
+        raise ValueError("Can't find a time dimension to delimit seasons")
+    return result
+
+def season_mean_forecast(da: xr.DataArray, length: int) -> xr.DataArray:
+    # TODO handle daily
+    month_length = (
+        da['target_end'] - da['target']
+    ).astype(int) // (24 * 60 * 60 * 1e-9)  # nanoseconds to days to avoid loss of precision
+    sums = xr.Dataset({
+        'weighted': da * month_length,
+        'month_length': month_length
+    }).rolling({Coords.L: length}).sum(Coords.L).isel({Coords.L: slice(length - 1, None)})
+    # rolling() labels windows by their end time. Shift it to the start.
+    sums[Coords.L] = sums[Coords.L] - (length - 1)
+    result = sums['weighted'] / sums['month_length']
+    result.name = da.name
+    return result
+
+def season_mean_obs(da: xr.DataArray, length: int) -> xr.DataArray:
+    raise NotImplementedError()  # TODO
+
+functions: Mapping[str, Callable] = {
+    'mean': mean,
+    'season_mean': season_mean,
+}

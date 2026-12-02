@@ -225,8 +225,8 @@ def add_target(ds: xr.Dataset, step: Literal['M', 'D'], bounds: bool = True) -> 
     if not (np.issubdtype(L.dtype, 'int') or np.issubdtype(L.dtype, 'timedelta64')):
         raise Exception(f"Bad L dtype {L.dtype}")
 
-    if Coords.target in ds:
-        target_values = ds[Coords.target].values
+    if Coords.target in ds.coords:
+        target_values = ds[Coords.target].values.astype(f'datetime64[{step}]')
     else:
         target_values = (
             S.values.astype(f'datetime64[{step}]')[:, np.newaxis] +
@@ -243,7 +243,6 @@ def add_target(ds: xr.Dataset, step: Literal['M', 'D'], bounds: bool = True) -> 
         ds = ds.assign_coords({
             Coords.target_end: ((Coords.S, Coords.L), target_end_values),
         })
-
 
     return ds
 
