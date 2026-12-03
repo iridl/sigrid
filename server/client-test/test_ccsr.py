@@ -107,6 +107,15 @@ def test_one(proxy, server, test_path):
         assert ds1.sizes['S'] >= 58
         ds2 = ds2.sel(S=ds1['S'])
 
+    # FIM forecasts: Ingrid's S is daily from 2017-08-02, with NaNs on the
+    # days that have no forecast; sigrid has only the (mostly weekly) starts.
+    # So sigrid should have about 1/7 as many starts as Ingrid (459 vs 3195
+    # up to the cutoff; a couple of runs are off the weekly cycle).
+    if 'SubC/NOAA-ESRL/FIM1.1/forecast/' in test_path:
+        weekly = ds2.sizes['S'] / 7
+        assert abs(ds1.sizes['S'] - weekly) <= 0.1 * weekly
+        ds2 = ds2.sel(S=ds1['S'])
+
     # Ingrid NMME CFSv2 zg has only 200 hPa, while I added a couple other levels
     # to sigrid. (SubC CFSv2 zg has 500 and 200 hPa on both sides.)
     if test_path.startswith('NMME/NOAA-NCEP/CFSv2/') and test_path.endswith('/zg'):
