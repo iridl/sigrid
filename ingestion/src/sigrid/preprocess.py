@@ -159,6 +159,13 @@ class FileSetDescriptor:
             drop_vars: str | Sequence[str] = (),  # TODO for backwards compatibility, remove when no longer needed
             expand_coords: str | Sequence[str] = (),
             aux_coords: str | Sequence[str] = (),
+            # {dim: length_or_values}: conform each file's dim to a fixed
+            # extent. An int n means arange(n); a sequence gives the exact
+            # coordinate values, e.g. {'time': 92} or {'P': [200, 500, 800]}. ( for this case 'time' on file / means 'L' ) 
+            # Missing values are NaN-filled in the right position; extra
+            # values are dropped with a warning. Files lacking the dim are
+            # left alone.
+            dim_lengths: Mapping[str, int | Sequence[Any]] | None = None,
     ) -> None:
         # TODO constructor args need to be validated
         self.name = name
@@ -182,6 +189,7 @@ class FileSetDescriptor:
             ensure_list(drop_coords),
             ensure_list(expand_coords),
             ensure_list(aux_coords),
+            dict(dim_lengths or {}),
         )
 
     def parse_path(self, path: str | Path) -> FileCoords | None:
@@ -205,6 +213,7 @@ class _FileOpener:
     drop_coords: Sequence[str] | None
     expand_coords: Sequence[str]
     aux_coords: Sequence[str]
+    dim_lengths: Mapping[str, int | Sequence[Any]]
 
     def open(self, path: Path, file_coords: FileCoords) -> xr.Dataset:
         """Use as a context manager or call close() on the dataset when finished with it."""
@@ -261,6 +270,39 @@ class _FileOpener:
             #         f"Not all of {self.drop_coords} are present as coordinates."
             #     )
             ds = ds.drop_vars(self.drop_coords)
+
+        # Give dims whose extent varies from file to file a fixed shape.
+        # An int n fixes the length: longer files are trimmed (with a
+        # warning), shorter ones padded with NaN at the end. This is
+        # positional, so a coordinate on the dim would be NaN-padded too:
+        # drop it first via drop_vars (as the catalog does for `time`).
+        # A sequence fixes the coordinate values: the file's values are
+        # aligned to them, so a file with only 500 hPa becomes [NaN, 500, NaN]
+        # for [200, 500, 800]. That needs a coordinate on the dim to align
+        # against.
+        # A dim the file lacks is skipped: not every variable has every dim.
+        for dim, spec in self.dim_lengths.items():
+            if dim not in ds.dims:
+                continue
+            if isinstance(spec, (int, np.integer)):
+                size = ds.sizes[dim]
+                if size > spec:
+                    # Trimming is deliberate (e.g. one extra lead outside
+                    # IRIDL's grid) but must stay visible in the run log.
+                    print(f'WARNING: {path}: trimming "{dim}" from {size} to {spec} records')
+                    ds = ds.isel({dim: slice(0, spec)})
+                ds = ds.pad({dim: (0, spec - ds.sizes[dim])})
+            else:
+                if dim not in ds.indexes:
+                    raise Exception(
+                        f'{path}: dim "{dim}" has no coordinate to align the '
+                        f'values {list(spec)} against'
+                    )
+                expected = np.asarray(spec)
+                extra = ds.indexes[dim].difference(expected)
+                if len(extra):
+                    print(f'WARNING: {path}: dropping "{dim}" values {list(extra)}')
+                ds = ds.reindex({dim: expected})
 
         # Data vars get expanded along IRIDL_time, coords don't unless they're
         # explicitly listed in expand_coords.
