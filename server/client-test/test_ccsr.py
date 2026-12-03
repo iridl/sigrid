@@ -65,6 +65,20 @@ def test_one(proxy, server, test_path):
         ds1 = ds1.sel({time_dim: slice(None, '2026-05-01')})
         ds2 = ds2.sel({time_dim: slice(None, '2026-05-01')})
 
+    # GEOS-S2S-3 forecasts. Each run ends on a fixed date, so a file holds 62
+    # to 92 daily records. Ingrid reads 91 and, past a file's last record,
+    # wraps around to record 0; sigrid has NaN there. Compare leads 0..61,
+    # which every run has. There are no files for 2026-04-11..21 (Ingrid has
+    # all-NaN starts): 3 of the 13 starts before the cutoff, over
+    # compare_shape's 20% limit, so compare on sigrid's starts, as for SPEAR.
+    if 'SubC/NASA-GMAO/GEOS-S2S-3/forecast/' in test_path:
+        ds1 = ds1.isel(L=slice(0, 62))
+        ds2 = ds2.isel(L=slice(0, 62))
+        ds2 = ds2.sel(S=ds1['S'])
+
+    # GEOS-S2S-3 hindcast keeps L91 (92 leads, the longest run); IRIDL stops at 90.5.
+    if 'SubC/NASA-GMAO/GEOS-S2S-3/hindcast/' in test_path:
+        ds1 = ds1.isel(L=slice(0, 91))
 
     # IRIDL uses g2clib for GRIB decoding, while sigrid uses ecCodes. The two
     # libraries use different implementations of the GRIB bit-(un)packing
@@ -102,9 +116,16 @@ def test_one(proxy, server, test_path):
         assert abs(ds1.sizes['S'] - weekly) <= 0.1 * weekly
         ds2 = ds2.sel(S=ds1['S'])
 
-    # Ingrid CFSv2 zg has only 200 hPa, while I added a couple other levels to
-    # sigrid.
-    if 'CFSv2' in test_path and 'zg' in test_path:
+    # Ingrid NMME CFSv2 zg has only 200 hPa, while I added a couple other levels
+    # to sigrid. (SubC CFSv2 zg has 500 and 200 hPa on both sides.)
+    if test_path.startswith('NMME/NOAA-NCEP/CFSv2/') and test_path.endswith('/zg'):
         ds1 = ds1.sel(P=[200])
+
+    # SubC CFSv2 forecast zg files name their variable zg_200 / zg_500 before
+    # 2023-05 and zg after. Ingrid can't read the old files (sigrid renames them),
+    # so compare only the starts from 2023-05 on.
+    if test_path == 'SubC/NOAA-NCEP/CFSv2/forecast/zg':
+        ds1 = ds1.sel(S=slice('2023-05-01', None))
+        ds2 = ds2.sel(S=slice('2023-05-01', None))
 
     assert compare.compare_ds(ds1, ds2, time_dim, atol)

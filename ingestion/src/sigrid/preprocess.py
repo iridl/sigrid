@@ -7,13 +7,13 @@ import itertools
 import os
 import re
 import traceback
-import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Executor, Future
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Any, NamedTuple, TypeVar, cast
+from typing import Any, NamedTuple, Self, TypeVar, cast
 
 import icechunk
 import icechunk.session
@@ -22,9 +22,7 @@ import tqdm
 import xarray as xr
 import xarray.conventions
 import zarr
-from typing_extensions import Self
-from zarr.errors import GroupNotFoundError, ZarrUserWarning
-
+from zarr.errors import GroupNotFoundError
 
 ALLOWED_ERROR_RATE = .1
 PROGRESS_PERIOD = 1  # How often to print a progress update, in seconds
@@ -155,7 +153,7 @@ class FileSetDescriptor:
             pattern: str,
             original_time_dim: str | None = None,
             parse_match : Callable[[dict[str, str]],FileCoords] | None = None,
-            backend_kwargs: dict[str, dict[str, str]] | None = None,
+            backend_kwargs: dict[str, Any] | None = None,
             data_vars: str | Sequence[str] | None = None,
             drop_coords: str | Sequence[str] = (),
             drop_vars: str | Sequence[str] = (),  # TODO for backwards compatibility, remove when no longer needed
@@ -202,7 +200,7 @@ class FileSetDescriptor:
 @dataclass
 class _FileOpener:
     original_time_dim: str | None
-    backend_kwargs: dict[str, dict[str, str]] | None
+    backend_kwargs: dict[str, Any] | None
     data_vars: Sequence[str] | None
     drop_coords: Sequence[str] | None
     expand_coords: Sequence[str]
@@ -210,7 +208,44 @@ class _FileOpener:
 
     def open(self, path: Path, file_coords: FileCoords) -> xr.Dataset:
         """Use as a context manager or call close() on the dataset when finished with it."""
-        ds = open_one_file(path, backend_kwargs=self.backend_kwargs)
+        # decode_coords doesn't control decoding of coordinate values, it controls
+        # which variables become coordinates as opposed to data variables. That's
+        # important because expand_dims affects data vars only.
+        #
+        # rioxarray only accepts decode_coords='all'. Initially 'all' sounded like
+        # the behavior we wanted for all file types (automatically interpret bounds
+        # variables as coords instead of data vars), but as of xarray 2026.2.0 it's
+        # badly implemented: it removes the `bounds` attribute, so the relationship
+        # between the main coordinate and its bounds coordinate is lost. So now for
+        # every file type except .tif, we use decode_coords=True, and if bounds
+        # variables are present, we use the explicit aux_coords option in the raw
+        # catalog to indicate that they should be turned into coordinates. If we
+        # ever get a .tif file with a bounds variable in it, we're in trouble.
+        if path.suffix == '.tif':
+            decode_coords = 'all'
+        else:
+            decode_coords = True
+
+        # Default: don't persist cfgrib's .idx cache files to disk. Any explicit
+        # 'indexpath' in the catalog's backend_kwargs overrides this default.
+        effective_backend_kwargs = dict(self.backend_kwargs or {})
+        if path.suffix in ('.grb', '.grib'):
+            # Only cfgrib understands 'indexpath'; avoid it for other engines.
+            effective_backend_kwargs.setdefault('indexpath', '')
+        try:
+            ds_orig = xr.open_dataset(
+                path,
+                # Pass CF attributes through to icechunk unchanged.
+                mask_and_scale=False,
+                decode_times=False,
+                decode_coords=decode_coords,
+                backend_kwargs=effective_backend_kwargs,   
+            )
+        except Exception as e:
+            e.add_note(f'While attempting to open {path}')
+            raise
+
+        ds = ds_orig
 
         if self.data_vars is not None:
             # cast works around a bug in xarray's type hints: when x is a
@@ -296,7 +331,12 @@ class _FileOpener:
             if ds[varname].dtype == np.dtype('float64'):
                 ds[varname] = ds[varname].astype(np.float32)
 
+        # Without this, there are errors at shutdown after processing TIFF
+        # files, and we probably leak file descriptors for all file types.
+        ds.set_close(ds_orig.close)
+
         return ds
+
 
 class FileSetListing:
     def __init__(self, descriptor: FileSetDescriptor) -> None:
@@ -399,27 +439,56 @@ def update(
         first: np.datetime64 | None,
         parallel: int,
 ) -> bool:
-    store_path = top_config.icechunk_root / icechunk_info.relpath
-    lock_path = store_path.with_name(f'{store_path.name}.lock')
-    lock_path.parent.mkdir(exist_ok=True, parents=True)
-    lock_file = lock_path.open(mode='a')
-    session = None
-    try:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        repo = get_repo(
-                icechunk.local_filesystem_storage,
-                store_path,
-                top_config.orig_root
-            )
-        session = repo.writable_session('main')
-        modified = update_session(session, descriptor, limit=limit, first=first, parallel=parallel)
+    with open_icechunk_for_write(top_config, icechunk_info.relpath) as session:
+        modified = update_session(
+            session, descriptor, limit=limit, first=first, parallel=parallel
+        )
         if modified:
             snapshot_id = session.commit(f'update from {descriptor.dir}')
             print(f'Committed snapshot: {snapshot_id}')
-        return modified
-    finally:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        lock_file.close()
+    return modified
+
+
+@contextmanager
+def open_icechunk_for_write(
+        config: TopConfig,
+        relpath: str,
+        autocommit: bool = True,
+) -> Generator[icechunk.Session, Any, None]:
+    store_path = config.icechunk_root / relpath
+    lock_path = store_path.with_name(f'{store_path.name}.lock')
+    with lockfile(lock_path, wait=True):
+        repo = get_repo(
+            icechunk.local_filesystem_storage,
+            store_path,
+            config.orig_root
+        )
+        session = repo.writable_session('main')
+
+        yield session
+
+        if autocommit:
+            if session.has_uncommitted_changes:
+                snapshot_id = session.commit('autocommit')
+                print(f'Committed snapshot: {snapshot_id}')
+        else: # not autocommit
+            if session.has_uncommitted_changes:
+                print('Warning: discarding uncommitted changes')
+                session.discard_changes()
+
+
+@contextmanager
+def lockfile(lock_path, wait=False) -> Generator[None, Any, None]:
+    lock_path.parent.mkdir(exist_ok=True, parents=True)
+    lock_file = lock_path.open(mode='a')
+    nbflag = 0 if wait else fcntl.LOCK_NB
+    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | nbflag)
+
+    yield
+
+    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    lock_file.close()
+
 
 def update_session(
         session: icechunk.session.Session,
@@ -493,8 +562,11 @@ def update_session(
     if parallel > 0:
         executor = concurrent.futures.ProcessPoolExecutor(max_workers=parallel)
     else:
-        # for debugging
-        executor = SyncExecutor()
+        # We used to have --parallel=0 for debugging; but having multiple tasks
+        # share the same ForkSession in the same process results in spurious
+        # concurrent write errors, so this is currently disabled.
+        # executor = SyncExecutor()
+        raise Exception('--parallel 0 is currently broken')
     print('Starting writes')
     try:
         futures = [
@@ -518,6 +590,7 @@ def update_session(
         success_count = 0
         failure_count = 0
         not_done = futures
+        modified_chunks = set()
         with tqdm.tqdm(total=total_count) as pbar:
             while not_done:
                 done, not_done = concurrent.futures.wait(not_done, timeout=PROGRESS_PERIOD)
@@ -527,6 +600,15 @@ def update_session(
                         log_exception(e)
                     else:
                         success_count += 1
+                        fork_session = f.result()
+                        diff = fork_session.status()
+                        assert not (diff.deleted_arrays or diff.deleted_groups or diff.new_arrays or diff.new_groups or diff.updated_arrays or diff.updated_groups)
+                        for path, idxs in diff.updated_chunks.items():
+                            for idx in idxs:
+                                chunk = (path, tuple(idx))
+                                if chunk in modified_chunks:
+                                    raise Exception(f'Concurrent writes to the same chunk {chunk}')
+                                modified_chunks.add(chunk)
                         session.merge(f.result())
                 completed_count = success_count + failure_count
                 pbar.update(len(done))
@@ -703,48 +785,11 @@ def initialize(
 
     t_slice.to_zarr(session.store, consolidated=False, encoding=encoding)
 
-
-def open_one_file(
-    path: Path, backend_kwargs: dict[str, dict[str, str]] | None = None
-) -> xr.Dataset:
-
-    # decode_coords doesn't control decoding of coordinate values, it controls
-    # which variables become coordinates as opposed to data variables. That's
-    # important because expand_dims affects data vars only.
-    #
-    # rioxarray only accepts decode_coords='all'. Initially 'all' sounded like
-    # the behavior we wanted for all file types (automatically interpret bounds
-    # variables as coords instead of data vars), but as of xarray 2026.2.0 it's
-    # badly implemented: it removes the `bounds` attribute, so the relationship
-    # between the main coordinate and its bounds coordinate is lost. So now for
-    # every file type except .tif, we use decode_coords=True, and if bounds
-    # variables are present, we use the explicit aux_coords option in the raw
-    # catalog to indicate that they should be turned into coordinates. If we
-    # ever get a .tif file with a bounds variable in it, we're in trouble.
-    if path.suffix == '.tif':
-        decode_coords = 'all'
-    else:
-        decode_coords = True
-
-    # Default: don't persist cfgrib's .idx cache files to disk. Any explicit
-    # 'indexpath' in the catalog's backend_kwargs overrides this default.
-    effective_backend_kwargs = dict(backend_kwargs or {})
-    if path.suffix in ('.grb', '.grib'):
-        # Only cfgrib understands 'indexpath'; avoid it for other engines.
-        effective_backend_kwargs.setdefault('indexpath', '')
-    try:
-        result = xr.open_dataset(
-            path,
-            # Pass CF attributes through to icechunk unchanged.
-            mask_and_scale=False,
-            decode_times=False,
-            decode_coords=decode_coords,
-            backend_kwargs=effective_backend_kwargs,   
-        )
-        return result
-    except Exception as e:
-        e.add_note(f'While attempting to open {path}')
-        raise
+    for m_slice in file_slices_some_missing:
+        for mp_slice in m_slice:
+            for ds in mp_slice:
+                if ds is not None:
+                    ds.close()
 
 
 def get_repo(storage_factory: Callable[[str], icechunk.Storage], dir: Pathy, orig_root: Path | None = None) -> icechunk.Repository:

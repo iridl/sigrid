@@ -8,8 +8,9 @@ import webob
 import xarray as xr
 import xarray.coding.common
 import xarray.conventions
+from pydap.handlers import lib
 from pydap.handlers.lib import BaseHandler
-from pydap.model import BaseType, DatasetType
+from pydap.model import BaseType, DatasetType, GridType
 from webob.dec import wsgify
 from webob.exc import HTTPNotFound
 
@@ -18,7 +19,7 @@ from sigrid.harmonize.catalog import Catalog
 
 type WSGIApp = Callable[[dict, Callable], Iterable[bytes]]
 
-class VariableHandler:
+class CatalogVariableHandler:
     """Uses a Catalog to find the variable corresponding to
     the request URL, and generates an OPeNDAP response for it.
     """
@@ -38,30 +39,6 @@ class VariableHandler:
         if ds is None:
             return HTTPNotFound()
 
-        # Scalar coordinates break pydap. TODO fix pydap.
-        ds = ds.drop_vars(
-            [name for name, coord in ds.coords.items() if coord.dims == ()]
-        )
-
-        # Attributes that contain quotes cause pydap to produce an invalid response.
-        # TODO fix pydap, or at least figure out how to escape quotes before
-        # passing them to pydap.
-        ds.attrs = {
-            k: v
-            for k, v in ds.attrs.items()
-            if not isinstance(v, str) or '"' not in v
-        }
-
-        # Populate data variables' "coordinates" attribute, otherwise variables
-        # that xarray considers to be auxiliary vars turn into data vars
-        # in the OPeNDAP response.
-        for da in ds.data_vars.values():
-            aux_coords = set(da.attrs.get('coordinates', '').split())
-            if Coords.S in da.dims:
-                aux_coords |= {Coords.target, Coords.target_bnds}
-            if aux_coords:
-                da.attrs['coordinates'] = ' '.join(aux_coords)
-
         return XarrayHandler(var_name, ds)
 
 
@@ -71,6 +48,31 @@ class XarrayHandler(BaseHandler):
     """
     def __init__(self, name: str, xr_ds: xr.Dataset):
         BaseHandler.__init__(self)
+
+        # Scalar coordinates break pydap. TODO fix pydap.
+        xr_ds = xr_ds.drop_vars(
+            [name for name, coord in xr_ds.coords.items() if coord.dims == ()]
+        )
+
+        # Attributes that contain quotes cause pydap to produce an invalid response.
+        # TODO fix pydap, or at least figure out how to escape quotes before
+        # passing them to pydap.
+        xr_ds.attrs = {
+            k: v
+            for k, v in xr_ds.attrs.items()
+            if not isinstance(v, str) or '"' not in v
+        }
+
+        # Populate data variables' "coordinates" attribute, to indicate that
+        # e.g. target and target_bounds are auxiliary coordinates rather than
+        # sibling data variables.
+        for da in xr_ds.data_vars.values():
+            aux_coords = set(da.attrs.get('coordinates', '').split())
+            if Coords.S in da.dims:
+                aux_coords |= {Coords.target, Coords.target_bnds}
+            if aux_coords:
+                da.attrs['coordinates'] = ' '.join(aux_coords)
+
         # Try to read one element from the dataset. If we're going to fail,
         # it's better to fail here, before the response headers have been sent,
         # than to fail after sending a 200 response. Success here doesn't
@@ -117,24 +119,7 @@ class XarrayHandler(BaseHandler):
 
         # Build dataset. BaseHandler.__call__ expects to find this on self.
 
-        self.dataset = DatasetType(
-            name, attributes=attrs
-        )
-
-        # add grids
-        grids = [var for var in vars if var not in dims]
-        for grid in grids:
-            # make dimension a fully qualifying name
-            dimensions = ["/" + str(dim) for dim in vars[grid].dims]
-            data = vars[grid].data
-            if isinstance(data, dask.array.Array):
-                data = DaskArrayProxy(data)
-            self.dataset[grid] = BaseType(
-                str(grid),
-                data,
-                dims=dimensions,
-                **vars[grid].attrs,
-            )
+        self.dataset = DatasetType(name, attributes=attrs)
 
         vdims = [dim for dim in dims if dim in vars]
         for dim in vdims:
@@ -144,6 +129,51 @@ class XarrayHandler(BaseHandler):
             # TODO deal with the type error when I deal with groups and
             # understand what's intended.
             self.dataset[dim].dims = ["/" + str(dim)]  # pyright: ignore[reportAttributeAccessIssue]
+
+        # add grids
+        grid_names = [var for var in vars if var not in dims]
+        for grid_name in grid_names:
+            var = vars[grid_name]
+            # make dimension a fully qualifying name
+            dimensions = ["/" + str(dim) for dim in var.dims]
+            data = var.data
+            if isinstance(data, dask.array.Array):
+                data = DaskArrayProxy(data)
+            array = BaseType(
+                str(grid_name),
+                data,
+                dims=dimensions,
+                **var.attrs,
+            )
+            grid = GridType(str(grid_name), attributes=var.attrs)
+            grid[str(grid_name)] = array
+            for dim in var.dims:
+                if dim in self.dataset:
+                    grid[dim] = self.dataset[dim]
+            self.dataset[grid_name] = grid
+
+    def __call__(self, environ, start_response):
+        req = webob.Request(environ)
+        _, response_type = req.path.rsplit(".", 1)
+        if response_type == "das":
+            req.query_string = ""
+        projection, selection = lib.parse_ce(req.query_string)
+        buffer_size = environ.get("pydap.buffer_size", lib.BUFFER_SIZE)
+
+        # build the dataset and pass it to the proper response, returning a
+        # WSGI app
+        dataset = self.parse(projection, selection, buffer_size)
+        app = self.responses[response_type](dataset)
+        app.close = self.close
+
+        # now build a Response and set additional headers
+        res = req.get_response(app)
+        for key, value in self.additional_headers:
+            res.headers.add(key, value)
+
+        if self._gzip:
+            res.encode_content()
+        return res(environ, start_response)
 
 
 class DaskArrayProxy:
