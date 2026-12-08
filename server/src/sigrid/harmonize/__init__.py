@@ -215,7 +215,7 @@ def standardize_attrs_da(
     return da
 
 
-def add_target(ds: xr.Dataset, step: Literal['M', 'D']) -> xr.Dataset:
+def add_target(ds: xr.Dataset, step: Literal['M', 'D'], bounds: bool = True) -> xr.Dataset:
     S = ds[Coords.S]
     # If there's no L coordinate, this returns an array of integer indicess 0..n
     L = ds[Coords.L]
@@ -232,14 +232,18 @@ def add_target(ds: xr.Dataset, step: Literal['M', 'D']) -> xr.Dataset:
             S.values.astype(f'datetime64[{step}]')[:, np.newaxis] +
             L.values.astype(f'timedelta64[{step}]')
         )
-    target_end_values = target_values + np.timedelta64(1, step)
-
     ds = ds.assign_coords({
         Coords.target: ((Coords.S, Coords.L), target_values),
-        Coords.target_end: ((Coords.S, Coords.L), target_end_values),
         # if L was implicit, make it explicit
         Coords.L: ds[Coords.L],
     })
+
+    if bounds:
+        target_end_values = target_values + np.timedelta64(1, step)
+        ds = ds.assign_coords({
+            Coords.target_end: ((Coords.S, Coords.L), target_end_values),
+        })
+
 
     return ds
 
