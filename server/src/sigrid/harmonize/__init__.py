@@ -21,9 +21,7 @@ class CaseSensitiveStrEnum(StrEnum):
 
 Coords = CaseSensitiveStrEnum(
     'Coords',
-    ['T', 'S', 'L', 'M', 'P', 'Y', 'X', 'target', 'target_bnds', 'nbound']
-    # nbound isn't actually a coord, only a dim. But target isn't a dim, only
-    # a coord, so we can't call this Dims either.
+    ['T', 'S', 'L', 'M', 'P', 'Y', 'X', 'target', 'target_end']
 )
 
 
@@ -234,14 +232,11 @@ def add_target(ds: xr.Dataset, step: Literal['M', 'D']) -> xr.Dataset:
             S.values.astype(f'datetime64[{step}]')[:, np.newaxis] +
             L.values.astype(f'timedelta64[{step}]')
         )
-    target_bnds_values = (
-        target_values[:, :, np.newaxis] +
-        np.arange(2).astype(f'timedelta64[{step}]')
-    )
+    target_end_values = target_values + np.timedelta64(1, step)
 
     ds = ds.assign_coords({
         Coords.target: ((Coords.S, Coords.L), target_values),
-        Coords.target_bnds: ((Coords.S, Coords.L, Coords.nbound), target_bnds_values),
+        Coords.target_end: ((Coords.S, Coords.L), target_end_values),
         # if L was implicit, make it explicit
         Coords.L: ds[Coords.L],
     })
@@ -261,9 +256,8 @@ def monthly_total(ds: xr.Dataset, vars: Iterable[str]) -> xr.Dataset:
             if not (units and units.endswith('/day')):
                 raise Exception(f'Expected a rate per day but found {units}')
             target_length = (
-                    ds[Coords.target_bnds].isel({Coords.nbound: 1}, drop=True)
-                    - ds[Coords.target_bnds].isel({Coords.nbound: 0}, drop=True)
-                ).dt.days
+                ds[Coords.target_end] - ds[Coords.target]
+            ).dt.days
             da = da * target_length
             da.attrs['units'] = units[:-len('/day')]
             new_ds[var] = da

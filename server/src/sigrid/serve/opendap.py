@@ -1,6 +1,6 @@
-import warnings
 from collections.abc import Callable, Iterable, Mapping
 from typing import cast
+import warnings
 
 import dask.array
 import numpy as np
@@ -63,16 +63,6 @@ class XarrayHandler(BaseHandler):
             if not isinstance(v, str) or '"' not in v
         }
 
-        # Populate data variables' "coordinates" attribute, to indicate that
-        # e.g. target and target_bounds are auxiliary coordinates rather than
-        # sibling data variables.
-        for da in xr_ds.data_vars.values():
-            aux_coords = set(da.attrs.get('coordinates', '').split())
-            if Coords.S in da.dims:
-                aux_coords |= {Coords.target, Coords.target_bnds}
-            if aux_coords:
-                da.attrs['coordinates'] = ' '.join(aux_coords)
-
         # Try to read one element from the dataset. If we're going to fail,
         # it's better to fail here, before the response headers have been sent,
         # than to fail after sending a 200 response. Success here doesn't
@@ -98,24 +88,7 @@ class XarrayHandler(BaseHandler):
         assert all(isinstance(d, str) for d in xr_ds.dims)
         dims = cast(Iterable[str], xr_ds.dims)
 
-        # Apply cf-encoding.
-        # Check for NaNs in floats that will be converted to ints. If there
-        # are none, add a _FillValue to suppress an xarray warning that's
-        # raised regardless of whether NaNs are present or not.
-        for cname, coord in xr_ds.coords.items():
-            if (
-                np.issubdtype(coord.dtype, np.floating) and
-                np.issubdtype(coord.encoding.get('dtype'), np.integer) and
-                '_FillValue' not in coord.encoding and
-                coord.isnull().any()
-            ):
-                raise Exception(f"Coordinate {cname} can't be encoded as {coord.encoding['dtype']} because it contains NaNs.")
-        with warnings.catch_warnings():
-            warnings.filterwarnings('ignore', '.* floating point data as an integer dtype without any _FillValue .*', xarray.coding.common.SerializationWarning)
-            vars, attrs = cast(
-                tuple[Mapping[str, xr.Variable], Mapping[str, str]],
-                xarray.conventions.cf_encoder(xr_ds.variables, xr_ds.attrs)
-            )
+        vars, attrs = encode_cf(xr_ds)
 
         # Build dataset. BaseHandler.__call__ expects to find this on self.
 
@@ -197,3 +170,52 @@ class DaskArrayProxy:
         arr = self._arr.compute()
         bytes = arr.tobytes()
         return bytes
+
+
+def encode_cf(ds: xr.Dataset) -> tuple[Mapping[str, xr.Variable], Mapping[str, str]]:
+    """Convert our internal representation to CF standard metadata"""
+
+    if Coords.target_end in ds.coords:
+        if Coords.target not in ds.coords:
+            raise ValueError(f"Dataset has {Coords.target_end} but not {Coords.target}")
+
+        # Move target_end from coordinate to data variable, otherwise target_and
+        # target_bnds get target_end as a coord, and it finds its way back into
+        # the Dataset after we drop it.
+        ds = ds.reset_coords(Coords.target_end)
+        target_end = ds[Coords.target_end]
+        ds = ds.drop_vars('target_end')
+        target_bnds = xr.concat([ds[Coords.target], target_end], dim='nbound').transpose(..., 'nbound')
+        ds = ds.assign_coords(target_bnds=target_bnds)
+        ds['target'].attrs['bounds'] = 'target_bnds'
+
+    # Populate data variables' "coordinates" attribute, to indicate that
+    # e.g. target and target_bounds are auxiliary coordinates rather than
+    # sibling data variables.
+    for da in ds.data_vars.values():
+        aux_coords = set(da.attrs.get('coordinates', '').split())
+        if Coords.S in da.dims:
+            aux_coords |= {Coords.target, 'target_bnds'}
+        if aux_coords:
+            da.attrs['coordinates'] = ' '.join(aux_coords)
+
+    # Check for NaNs in floats that will be converted to ints
+    for cname, coord in ds.coords.items():
+        if (
+            np.issubdtype(coord.dtype, np.floating) and
+            np.issubdtype(coord.encoding.get('dtype'), np.integer) and
+            '_FillValue' not in coord.encoding and
+            coord.isnull().any()
+        ):
+            raise Exception(f"Coordinate {cname} can't be encoded as {coord.encoding['dtype']} because it contains NaNs.")
+
+    # Apply xarray's cf-encoding. Now we know there are no NaNs in floats being
+    # converted to ints, so we can suppress xarray's warning about that.
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', '.* floating point data as an integer dtype without any _FillValue .*', xarray.coding.common.SerializationWarning)
+        vars, attrs = cast(
+            tuple[Mapping[str, xr.Variable], Mapping[str, str]],
+            xarray.conventions.cf_encoder(ds.variables, ds.attrs)
+        )
+
+    return vars, attrs

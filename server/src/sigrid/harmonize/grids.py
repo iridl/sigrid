@@ -4,6 +4,13 @@ from numpy.typing import ArrayLike
 
 from . import Coords as C
 
+# TODO For the "target" coordinate, we changed how we represent time bounds: we
+# now use a separate coordinate "target_end" for the end of the period, rather
+# than a single coordinate "target_bnds" that has an extra dimension "nbound"
+# and gives both starts and ends of target periods. Would like to make that
+# change here too, but it requires some effort because the XESMF comparison
+# test expects the CF-compliant form.
+NBOUND = 'nbound'
 
 def regrid_bilinear(
         ds_in: xr.Dataset,
@@ -107,7 +114,7 @@ def ensure_bounds(input: xr.DataArray | xr.Dataset, gaussian: bool = False) -> x
     if bounds_var is None:
         bounds_var = f'{C.Y}_bnds'
         ds[C.Y].attrs['bounds'] = bounds_var
-        ds = ds.assign_coords({bounds_var: ((C.Y, C.nbound), lat_bounds_cf)})
+        ds = ds.assign_coords({bounds_var: ((C.Y, NBOUND), lat_bounds_cf)})
     else:
         if not np.allclose(lat_bounds_cf, ds[bounds_var]):
             raise Exception('Latitude bounds are incompatible with latitudes')
@@ -117,7 +124,7 @@ def ensure_bounds(input: xr.DataArray | xr.Dataset, gaussian: bool = False) -> x
     if bounds_var is None:
         bounds_var = f'{C.X}_bnds'
         ds[C.X].attrs['bounds'] = bounds_var
-        ds = ds.assign_coords({bounds_var: ((C.X, C.nbound), lon_bounds_cf)})
+        ds = ds.assign_coords({bounds_var: ((C.X, NBOUND), lon_bounds_cf)})
     else:
         if not np.allclose(lon_bounds_cf, ds[bounds_var]):
             raise Exception('Longitude bounds are incompatible with longitudes')

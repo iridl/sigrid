@@ -3,7 +3,7 @@ import pytest
 import xarray as xr
 import xarray.testing
 
-import sigrid.harmonize as harmonize
+from sigrid import harmonize
 
 
 @pytest.fixture
@@ -176,12 +176,20 @@ def test_add_target_monthly(make_dataset):
     ds = make_dataset(varname='prcp', n_s=2, n_l=3)
     out = harmonize.add_target(ds, step='M')
 
-    assert out['target_bnds'].dims == ('S', 'L', 'nbound')
+    assert out['target'].dims == ('S', 'L')
     assert np.array_equal(
-        out['target_bnds'].values,
+        out['target'].values,
         np.array([
-            [['1980-01', '1980-02'], ['1980-02', '1980-03'], ['1980-03', '1980-04']],
-            [['1980-02', '1980-03'], ['1980-03', '1980-04'], ['1980-04', '1980-05']],
+            ['1980-01', '1980-02', '1980-03'],
+            ['1980-02', '1980-03', '1980-04'],
+        ], dtype=np.datetime64)
+    )
+    assert out['target_end'].dims == ('S', 'L')
+    assert np.array_equal(
+        out['target_end'].values,
+        np.array([
+            ['1980-02', '1980-03', '1980-04'],
+            ['1980-03', '1980-04', '1980-05'],
         ], dtype=np.datetime64)
     )
 
@@ -190,12 +198,20 @@ def test_add_target_daily(make_dataset):
     out = harmonize.add_target(ds, step='D')
     print(out)
 
-    assert out['target_bnds'].dims == ('S', 'L', 'nbound')
+    assert out['target'].dims == ('S', 'L')
     assert np.array_equal(
-        out['target_bnds'].values,
+        out['target'].values,
         np.array([
-            [['1980-01-01', '1980-01-02'], ['1980-01-02', '1980-01-03'], ['1980-01-03', '1980-01-04']],
-            [['1980-02-01', '1980-02-02'], ['1980-02-02', '1980-02-03'], ['1980-02-03', '1980-02-04']],
+            ['1980-01-01', '1980-01-02', '1980-01-03'],
+            ['1980-02-01', '1980-02-02', '1980-02-03'],
+        ], dtype=np.datetime64)
+    )
+    assert out['target_end'].dims == ('S', 'L')
+    assert np.array_equal(
+        out['target_end'].values,
+        np.array([
+            ['1980-01-02', '1980-01-03', '1980-01-04'],
+            ['1980-02-02', '1980-02-03', '1980-02-04'],
         ], dtype=np.datetime64)
     )
 
@@ -230,18 +246,18 @@ def test_standardize(make_dataset):
             't2m': {'standard_name': 'air_temperature', 'units': 'degree_Celsius'},
             'S': {'standard_name': 'forecast_reference_time'},
             'L': {}, 'Y': {'units': 'degree_north'}, 'X': {'units': 'degree_east'},
-            'target': {}, 'target_bnds': {},
+            'target': {}, 'target_end': {},
         },
         ds_attrs={'Conventions': 'CF-1.13'},
         encodings={},
-        bare_dims=['nbound'],
+        bare_dims=[],
         lead_is_month=True,
     )
     out = harmonize.standardize(ds, config)
     # dropped, converted, target added, attrs standardized
     assert 'junk' not in out.variables
     np.testing.assert_allclose(out['t2m'].values, ds['t2m'].values - 273.15)
-    assert 'target' in out.coords and 'target_bnds' in out.coords
+    assert 'target' in out.coords and 'target_end' in out.coords
     assert out['t2m'].attrs == {
         'standard_name': 'air_temperature', 'units': 'degree_Celsius',
     }

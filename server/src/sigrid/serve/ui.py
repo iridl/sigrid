@@ -85,7 +85,7 @@ def variable_response(request: webob.Request, ds: xr.Dataset) -> webob.Response:
     for da in ds.data_vars.values():
         aux_coords = set(da.attrs.get('coordinates', '').split())
         if Coords.S in da.dims:
-            aux_coords |= {Coords.target, Coords.target_bnds}
+            aux_coords |= {Coords.target, Coords.target_end}
         if aux_coords:
             da.attrs['coordinates'] = ' '.join(aux_coords)
 
