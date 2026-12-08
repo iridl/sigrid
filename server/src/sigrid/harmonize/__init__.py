@@ -138,7 +138,6 @@ STANDARD_UNIT_CONVERSIONS: Mapping[tuple[str, str], UnitConverter] = MappingProx
     ('kg m**-2 s**-1', 'mm/day'): linear_converter(0, 1000 * 60 * 60 * 24 / 1000),
     ('kg m-2 s-1', 'mm/day'): linear_converter(0, 1000 * 60 * 60 * 24 / 1000),
     ('kg m^-2 s^-1', 'mm/day'): linear_converter(0, 1000 * 60 * 60 * 24 / 1000),
-    ('kg m^2 s^-1', 'mm/day'): linear_converter(0, 1000 * 60 * 60 * 24 / 1000),
     ('mm/s', 'mm/day'): linear_converter(0, 60 * 60 * 24),
     ('m/s', 'mm/day'): linear_converter(0, 1000 * 60 * 60 * 24),
     ('m s**-1', 'mm/day'): linear_converter(0, 1000 * 60 * 60 * 24),
