@@ -16,7 +16,6 @@ from pydap.model import BaseType, DatasetType, GridType
 from webob.dec import wsgify
 from webob.exc import HTTPClientError, HTTPNotFound
 
-from sigrid import harmonize
 from sigrid.harmonize import Coords
 from sigrid.harmonize.catalog import Catalog
 
@@ -250,9 +249,6 @@ def eval_str(ds: xr.Dataset, expr: str) -> xr.Dataset:
     root = ast.parse(expr, mode='eval')
     result_da = eval_node(ds, root.body)
     result_ds = result_da.to_dataset()
-    # TODO change how we represent bounds so they carry through automatically
-    if 'target' in result_ds.coords and 'target_bnds' not in result_ds.coords:
-        result_ds = harmonize.add_target(result_ds, 'M') # TODO don't hard-code step
     return result_ds
 
 
@@ -291,9 +287,37 @@ def season_mean_forecast(da: xr.DataArray, length: int) -> xr.DataArray:
     sums = xr.Dataset({
         'weighted': da * month_length,
         'month_length': month_length
-    }).rolling({Coords.L: length}).sum(Coords.L).isel({Coords.L: slice(length - 1, None)})
-    # rolling() labels windows by their end time. Shift it to the start.
-    sums[Coords.L] = sums[Coords.L] - (length - 1)
+    }).rolling({Coords.L: length}).sum(Coords.L)
+
+    # L and target now point to the start of the last month of the season. Shift
+    # them back length - 1 months so they point at the start of the season.
+    sums = sums.assign_coords({
+        Coords.L: xr.Variable(
+            dims=Coords.L,
+            data=sums[Coords.L].values - (length - 1),
+            attrs=sums[Coords.L].attrs,
+            encoding=sums[Coords.L].encoding,
+        ),
+        Coords.target: xr.Variable(
+            dims=(Coords.S, Coords.L),
+            data=sums[Coords.target].values.astype('datetime64[M]') - np.timedelta64(length - 1, 'M'),
+            attrs=sums[Coords.target].attrs,
+            encoding=sums[Coords.target].encoding,
+        ),
+    })
+
+    if Coords.target_end in sums.coords:
+        sums = sums.assign_coords({
+            Coords.target_end: xr.Variable(
+                dims=(Coords.S, Coords.L),
+                data=sums[Coords.target].values.astype('datetime64[M]') + np.timedelta64(length, 'M'),
+                attrs=sums[Coords.target_end].attrs,
+                encoding=sums[Coords.target_end].encoding,
+            ),
+        })
+
+    # cut off the initial incomplete seasons
+    sums = sums.isel({Coords.L: slice(length - 1, None)})
     result = sums['weighted'] / sums['month_length']
     result.name = da.name
     return result

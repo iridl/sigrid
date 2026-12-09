@@ -54,11 +54,23 @@ def test_season_mean():
     ds_out = opendap.eval_str(ds_in, "season_mean(pr,2)")
     assert isinstance(ds_out, xr.Dataset)
     assert 'pr' in ds_out.data_vars
+
+    # Verify the inputs to the weighted average
     assert_equal(
         ds_in['pr'].sel(S='2020-01-01', L=slice(1,2), M=1, Y=-90, X=0).values,
         [-88, -87]
     )
+    # Now verify the result of the weighted average
     assert_allclose(
         ds_out['pr'].sel(S='2020-01-01', L=1, M=1, Y=-90, X=0).values,
         (-88 * 29 + -87 * 31) / (29 + 31)
+    )
+
+    assert_equal(
+        ds_out['target'].sel(S='2020-01-01').values,
+        np.array(['2020-01-01', '2020-02-01'], dtype='datetime64')
+    )
+    assert_equal(
+        ds_out['target_end'].sel(S='2020-01-01').values,
+        np.array(['2020-03-01', '2020-04-01'], dtype='datetime64')
     )
