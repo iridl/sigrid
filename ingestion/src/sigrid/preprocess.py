@@ -160,6 +160,11 @@ class FileSetDescriptor:
             drop_vars: str | Sequence[str] = (),  # TODO for backwards compatibility, remove when no longer needed
             expand_coords: str | Sequence[str] = (),
             aux_coords: str | Sequence[str] = (),
+            # coordinate values, e.g. {'time': np.arange(92)} or
+            # {'P': [200, 500, 800]}. (In these files `time` is the lead
+            # dimension, the L of IRIDL.) Missing values are NaN-filled in
+            # their position; unexpected extra values raise an error.
+            coords: Mapping[str, Sequence[Any]] | None = None,
     ) -> None:
         # TODO constructor args need to be validated
         self.name = name
@@ -183,6 +188,7 @@ class FileSetDescriptor:
             ensure_list(drop_coords),
             ensure_list(expand_coords),
             ensure_list(aux_coords),
+            dict(coords or {}),
         )
 
     def parse_path(self, path: str | Path) -> FileCoords | None:
@@ -206,6 +212,7 @@ class _FileOpener:
     drop_coords: Sequence[str] | None
     expand_coords: Sequence[str]
     aux_coords: Sequence[str]
+    coords: Mapping[str, Sequence[Any]]
 
     def open(self, path: Path, file_coords: FileCoords) -> xr.Dataset:
         """Use as a context manager or call close() on the dataset when finished with it."""
@@ -262,6 +269,56 @@ class _FileOpener:
             #         f"Not all of {self.drop_coords} are present as coordinates."
             #     )
             ds = ds.drop_vars(self.drop_coords)
+
+        # Give dims whose extent varies from file to file a fixed set of
+        # coordinate values. Values the file lacks are NaN-filled in their
+        # position (a file with only 500 hPa becomes [NaN, 500, NaN] for
+        # [200, 500, 800]); values beyond the expected ones raise an error.
+        # If the dim has no coordinate (e.g. lead records; the catalog drops
+        # it via drop_vars), the records are taken to be the first ones of
+        # `expected`: shorter files are padded with NaN at the end, and the
+        # dim gets `expected` as its coordinate.
+        # A dim the file lacks is skipped: not every variable has every dim.
+        for dim, expected in self.coords.items():
+            if dim not in ds.dims:
+                continue
+            expected = np.asarray(expected)
+            if dim in ds.indexes:
+                # Cases with coordinates are aligned by their corresponding labels (values).
+                # Alignment is performed based on the expected values.
+                #
+                # For example, if the expected P values are P = [200, 500, 800],
+                # a date with P = [500] will be aligned as [NaN, 500, NaN],
+                # a date with P in a different order P = [800 500] will be aligned as [NaN, 500, 800],
+                #
+                # However, a date with P = [500, 1000] raises an exception,
+                # since 1000 is not an expected value.
+                extra = ds.indexes[dim].difference(expected)
+                if len(extra):
+                    raise Exception(
+                        f'{path}: "{dim}" has values {list(extra)} that are '
+                        f'not among the expected {list(expected)}'
+                    )
+                ds = ds.reindex({dim: expected})
+            else:
+                # This case applies when the coordinate is missing (e.g., when 'time' is
+                # removed using drop_vars). In this scenario, data is aligned by position.
+                #
+                # For example, index.py provides a time coordinate of length 92:
+                # 'coords': {'time': np.arange(92)}
+                #
+                # - A date with 62 records: 62 data points + 30 NaN values, time = [0..91].
+                # - A date with 92 records: no padding required, time = [0..91].
+                # - A date  >   92 records: raises an exception, since the number of
+                #   records exceeds the expected time dimension.
+                size = ds.sizes[dim]
+                if size > len(expected):
+                    raise Exception(
+                        f'{path}: "{dim}" has {size} records, more than the '
+                        f'{len(expected)} expected'
+                    )
+                ds = ds.pad({dim: (0, len(expected) - size)})
+                ds = ds.assign_coords({dim: expected})
 
         # Data vars get expanded along IRIDL_time, coords don't unless they're
         # explicitly listed in expand_coords.

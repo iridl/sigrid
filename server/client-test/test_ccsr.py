@@ -106,6 +106,13 @@ def test_one(proxy, server, test_path):
     if 'NMME/NOAA-GFDL/SPEAR/forecast/' in test_path:
         assert ds1.sizes['S'] >= 58
         ds2 = ds2.sel(S=ds1['S'])
+    
+    # FIM1.1 has two off-cycle starts that Ingrid's regular weekly grid drops.
+    # Drop them from pydap before comparing.
+    if 'SubC/NOAA-ESRL/FIM1.1/forecast/' in test_path:
+        extra_starts = np.array(['2017-10-27', '2025-07-01'], dtype='datetime64[ns]')
+        assert np.isin(extra_starts, ds1['S'].values).all()
+        ds1 = ds1.drop_sel(S=extra_starts)
 
     # FIM forecasts: Ingrid's S is daily from 2017-08-02, with NaNs on the
     # days that have no forecast; sigrid has only the (mostly weekly) starts.
