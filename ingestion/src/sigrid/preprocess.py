@@ -766,6 +766,9 @@ def initialize(
         str(varname): {'chunks': tuple(da.sizes[dim] for dim in da.dims)}
         for varname, da in example_ds.data_vars.items()
     }
+
+    # Work around xarray bug in coordination of missing_value and _FillValue.
+    # See https://github.com/pydata/xarray/issues/7722
     for name, var_encoding in encoding.items():
         var = t_slice[name]
         missing = var.attrs.get('missing_value')
