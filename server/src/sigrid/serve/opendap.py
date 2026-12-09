@@ -283,7 +283,7 @@ def season_mean_forecast(da: xr.DataArray, length: int) -> xr.DataArray:
     # TODO handle daily
     month_length = (
         da['target_end'] - da['target']
-    ).astype(int) // (24 * 60 * 60 * 1e-9)  # nanoseconds to days to avoid loss of precision
+    ).astype('timedelta64[s]').astype(int)
     sums = xr.Dataset({
         'weighted': da * month_length,
         'month_length': month_length
