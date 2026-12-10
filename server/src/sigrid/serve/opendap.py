@@ -1,7 +1,7 @@
 import ast
 import warnings
 from collections.abc import Callable, Iterable, Mapping
-from typing import cast
+from typing import Any, Never, cast, overload
 from urllib.parse import unquote
 
 import dask.array
@@ -247,15 +247,36 @@ def encode_cf(ds: xr.Dataset) -> tuple[Mapping[str, xr.Variable], Mapping[str, s
 
 def eval_str(ds: xr.Dataset, expr: str) -> xr.Dataset:
     root = ast.parse(expr, mode='eval')
-    result_da = eval_node(ds, root.body)
+    node = root.body
+
+    if not isinstance(node, (ast.Name, ast.Call)):
+        raise SyntaxError("Top level expression must return a Grid.")  # noqa: TRY004
+
+    result_da = eval_node(ds, node)
     result_ds = result_da.to_dataset()
     return result_ds
 
 
-def eval_node(ds: xr.Dataset, node: ast.expr) -> xr.DataArray:
+Constant = str | bool | int | float | None
+
+@overload
+def eval_node(ds: xr.Dataset, node: ast.Constant) -> Constant:
+    ...
+
+@overload
+def eval_node(ds: xr.Dataset, node: ast.Name | ast.Call) -> xr.DataArray:
+    ...
+
+@overload
+def eval_node(ds: xr.Dataset, node: ast.expr) -> Constant | xr.DataArray:
+    ...
+
+def eval_node(ds, node):
     if isinstance(node, ast.Name):
         return ds[node.id]
     if isinstance(node, ast.Constant):
+        if not isinstance(node.value, (str, bool, int, float, type(None))):
+            raise SyntaxError(f"Constant of illegal type: {node.value}")  # noqa: TRY004
         return node.value
     if isinstance(node, ast.Call):
         if isinstance(node.func, ast.Name):
@@ -325,7 +346,7 @@ def season_mean_forecast(da: xr.DataArray, length: int) -> xr.DataArray:
 def season_mean_obs(da: xr.DataArray, length: int) -> xr.DataArray:
     raise NotImplementedError()  # TODO
 
-functions: Mapping[str, Callable] = {
+functions: Mapping[str, Callable[..., xr.DataArray]] = {
     'mean': mean,
     'season_mean': season_mean,
 }
