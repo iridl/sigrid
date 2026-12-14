@@ -8,7 +8,7 @@ from sigrid import preprocess
 def make_opener(coords, drop_coords=('time',)):
     return preprocess._FileOpener(
         original_time_dim=None,
-        backend_kwargs=None,
+        open_kwargs={},
         data_vars=None,
         drop_coords=list(drop_coords),
         expand_coords=[],
@@ -130,6 +130,9 @@ def test_old_names_are_rejected(tmp_path, old_name):
     # Catalogs still using an earlier name must fail loudly, not be ignored.
     with pytest.raises(TypeError):
         preprocess.FileSetDescriptor(
-            name='x', dir=tmp_path, catalog_path=preprocess.URLPath('x'),
-            pattern=r'f\.nc$', **{old_name: {'time': 91}},
+            name='x',
+            dir=tmp_path,
+            catalog_path=preprocess.URLPath('x'),
+            pattern=r'f\.nc$',
+            **{old_name: {'time': 91}}, # pyright: ignore[reportArgumentType]
         )

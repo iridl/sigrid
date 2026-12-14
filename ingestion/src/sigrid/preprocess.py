@@ -8,7 +8,15 @@ import itertools
 import os
 import re
 import traceback
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from concurrent.futures import Executor, Future
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -160,7 +168,7 @@ class FileSetDescriptor:
             drop_coords: str | Sequence[str] = (),
             expand_coords: str | Sequence[str] = (),
             aux_coords: str | Sequence[str] = (),
-            coords: Mapping[str, Sequence[Any]] | None = None,
+            coords: Mapping[str, Collection] | None = None,
             parse_match : Callable[[dict[str, str]],FileCoords] | None = None,
             drop_vars: str | Sequence[str] = (),  # TODO for backwards compatibility, remove when no longer needed
             # coordinate values, e.g. {'time': np.arange(92)} or
@@ -303,7 +311,7 @@ class _FileOpener:
                 #
                 # However, a date with P = [500, 1000] raises an exception,
                 # since 1000 is not an expected value.
-                extra = ds.indexes[dim].difference(expected)
+                extra = ds.indexes[dim].difference(list(expected))
                 if len(extra):
                     raise Exception(
                         f'{path}: "{dim}" has values {list(extra)} that are '
