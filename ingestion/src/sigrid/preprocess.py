@@ -1,5 +1,6 @@
 import argparse
 import concurrent.futures
+import copy
 import enum
 import fcntl
 import importlib.util
@@ -153,18 +154,19 @@ class FileSetDescriptor:
             catalog_path: URLPath,
             pattern: str,
             original_time_dim: str | None = None,
-            parse_match : Callable[[dict[str, str]],FileCoords] | None = None,
+            open_kwargs: dict[str, Any] | None = None,
             backend_kwargs: dict[str, Any] | None = None,
             data_vars: str | Sequence[str] | None = None,
             drop_coords: str | Sequence[str] = (),
-            drop_vars: str | Sequence[str] = (),  # TODO for backwards compatibility, remove when no longer needed
             expand_coords: str | Sequence[str] = (),
             aux_coords: str | Sequence[str] = (),
+            coords: Mapping[str, Sequence[Any]] | None = None,
+            parse_match : Callable[[dict[str, str]],FileCoords] | None = None,
+            drop_vars: str | Sequence[str] = (),  # TODO for backwards compatibility, remove when no longer needed
             # coordinate values, e.g. {'time': np.arange(92)} or
             # {'P': [200, 500, 800]}. (In these files `time` is the lead
             # dimension, the L of IRIDL.) Missing values are NaN-filled in
             # their position; unexpected extra values raise an error.
-            coords: Mapping[str, Sequence[Any]] | None = None,
     ) -> None:
         # TODO constructor args need to be validated
         self.name = name
@@ -181,14 +183,23 @@ class FileSetDescriptor:
                 return [x]
             return x
 
+        if (
+            backend_kwargs is not None and
+            open_kwargs is not None and
+            'backend_kwargs' in open_kwargs
+        ):
+            raise Exception("Use backend_kwargs or open_kwargs['backend_kwargs'] but not both")
+        merged_open_kwargs = copy.deepcopy(open_kwargs or {})
+        if backend_kwargs is not None:
+            merged_open_kwargs['backend_kwargs'] = copy.deepcopy(backend_kwargs)
         self.opener = _FileOpener(
             original_time_dim,
-            backend_kwargs,
+            merged_open_kwargs,
             ensure_list(data_vars),
             ensure_list(drop_coords),
             ensure_list(expand_coords),
             ensure_list(aux_coords),
-            dict(coords or {}),
+            copy.deepcopy(coords or {}),
         )
 
     def parse_path(self, path: str | Path) -> FileCoords | None:
@@ -207,9 +218,9 @@ class FileSetDescriptor:
 @dataclass
 class _FileOpener:
     original_time_dim: str | None
-    backend_kwargs: dict[str, Any] | None
+    open_kwargs: dict[str, Any]
     data_vars: Sequence[str] | None
-    drop_coords: Sequence[str] | None
+    drop_coords: Sequence[str]
     expand_coords: Sequence[str]
     aux_coords: Sequence[str]
     coords: Mapping[str, Sequence[Any]]
@@ -234,12 +245,11 @@ class _FileOpener:
         else:
             decode_coords = True
 
+        effective_open_kwargs = copy.deepcopy(self.open_kwargs)
         # Default: don't persist cfgrib's .idx cache files to disk. Any explicit
         # 'indexpath' in the catalog's backend_kwargs overrides this default.
-        effective_backend_kwargs = dict(self.backend_kwargs or {})
         if path.suffix in ('.grb', '.grib'):
-            # Only cfgrib understands 'indexpath'; avoid it for other engines.
-            effective_backend_kwargs.setdefault('indexpath', '')
+            effective_open_kwargs.setdefault('backend_kwargs', {}).setdefault('indexpath', '')
         try:
             ds_orig = xr.open_dataset(
                 path,
@@ -247,7 +257,7 @@ class _FileOpener:
                 mask_and_scale=False,
                 decode_times=False,
                 decode_coords=decode_coords,
-                backend_kwargs=effective_backend_kwargs,   
+                **effective_open_kwargs
             )
         except Exception as e:
             e.add_note(f'While attempting to open {path}')
