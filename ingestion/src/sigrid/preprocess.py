@@ -1009,7 +1009,7 @@ def main():
                 print(open_icechunk(var))
                 results[var] = modified
             except Exception as e:  # noqa: BLE001
-                print(f'Failed: {e!r}')
+                traceback.print_exc()
                 results[var] = e
 
     print('\n\nSummary:')
