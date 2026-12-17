@@ -126,10 +126,13 @@ def ensure_bounds(input: xr.DataArray | xr.Dataset, gaussian: bool = False) -> x
 
 
 def _regrid_chunk(arr: np.ndarray, lat_weights: np.ndarray, lon_weights: np.ndarray) -> np.ndarray:
-    if np.isnan(arr).any() and not np.isnan(arr).all():
-        # Not bothering to handle NaNs until we need it.
-        raise ValueError("Source contains mix of NaNs and non-NaNs")
-    return lat_weights @ arr @ lon_weights.T
+    valid = ~np.isnan(arr)
+    # Replace NaNs with 0 so they contribute nothing to the weighted sum.
+    total = lat_weights @ np.where(valid, arr, 0.0) @ lon_weights.T
+    weight = lat_weights @ valid.astype(float) @ lon_weights.T
+    with np.errstate(invalid='ignore', divide='ignore'):
+        # Divide by the weight used; where no valid cell overlaps, return NaN.
+        return np.where(weight > 0, total / weight, np.nan)
 
 
 def _bounds_for(ds: xr.Dataset, var: str) -> np.ndarray:
